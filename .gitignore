@@ -1,0 +1,6 @@
+# installed libraries (recreate with: pip install edge-tts pygame numpy)
+.venv/
+# generated greetings audio (recreated automatically)
+voice_cache/
+__pycache__/
+*.pyc
