@@ -4,3 +4,5 @@
 voice_cache/
 __pycache__/
 *.pyc
+# your Gmail app password - never upload this
+gmail_login.txt

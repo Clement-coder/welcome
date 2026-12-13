@@ -1,5 +1,5 @@
 """
-WELCOME HOME AI  -  personal greeter for Clement
+WELCOME HOME AI  -  personal greeter for Clement Raymond
 =================================================
 Notices when your phone comes home (into Bluetooth range of this computer)
 and greets you out loud with a natural AI voice.
@@ -8,6 +8,10 @@ COMMANDS
   python3 welcome_home.py --setup    pick the device that tells it you're home
   python3 welcome_home.py --list     show paired devices and whether yours is in range
   python3 welcome_home.py --test     hear a greeting right now
+  python3 welcome_home.py --test all hear every greeting (or: --test morning / afternoon /
+                                     evening / night)
+  python3 welcome_home.py --gmail    connect Gmail, for a brief on new emails after the greeting
+  python3 welcome_home.py --test email   hear just the Gmail brief (emails from the last 24 hours)
   python3 welcome_home.py            watch for you coming home (Ctrl+C to stop)
 
 SETUP ON LINUX (Ubuntu)
@@ -19,6 +23,19 @@ SETUP ON LINUX (Ubuntu)
       systemctl --user status welcome-home          is it running?
       journalctl --user -u welcome-home -f          see what it's doing
       systemctl --user disable --now welcome-home   switch it off
+
+GMAIL BRIEF (optional)
+  Right after the greeting, Sonia tells you about unread emails that reached your
+  Primary inbox while you were away: how many, who the newest 5 are from and what
+  they're about - or "No new emails while you were away."
+  1. Turn on 2-Step Verification:  https://myaccount.google.com/security
+  2. Create an app password (name it "Welcome Home"):
+         https://myaccount.google.com/apppasswords
+  3. python3 welcome_home.py --gmail      and paste the app password when asked.
+  It's saved in gmail_login.txt next to this file (private, never uploaded to GitHub).
+  This program only reads who emailed you and the subject; it never changes,
+  deletes or sends anything, and your emails stay unread. To disconnect, delete
+  gmail_login.txt, or remove the app password on the page in step 2.
 
 SETUP ON WINDOWS / macOS
   1. Install Python 3.9+  (python.org - tick "Add Python to PATH" on Windows)
@@ -63,7 +80,7 @@ import wave
 
 # ============================ YOUR SETTINGS ============================
 
-YOUR_NAME = "Clement"
+YOUR_NAME = "Clement Raymond"
 
 # The device that tells it you're home: your phone, or a Bluetooth speaker you switch
 # on when you get in (the welcome then plays through that speaker). Part of its name
@@ -94,6 +111,10 @@ CHECK_EVERY_SECONDS = 2   # how often to check the device
 AWAY_MINUTES = 0          # how long the device must be gone before its return gets a greeting.
                           # 0 = greet every time it comes back (speaker). For a phone use 10,
                           # so Bluetooth blips don't set it off.
+
+# Gmail brief after the greeting (connect with:  python3 welcome_home.py --gmail)
+GMAIL_BRIEF = True        # False = no email brief
+GMAIL_READ_OUT = 5        # read out sender + subject of this many of the newest; the rest are counted
 
 # The greeting for each time of day. Add more lines to a time of day and one is
 # picked at random (never the same twice in a row). {name} becomes YOUR_NAME.
@@ -137,6 +158,7 @@ CACHE_DIR = os.path.join(HERE, "voice_cache")
 VENV_DIR = os.path.join(HERE, ".venv")
 SYSTEM = platform.system()  # "Windows", "Darwin" (macOS), "Linux"
 SERVICE = "welcome-home"    # Linux autostart service name
+GMAIL_FILE = os.path.join(HERE, "gmail_login.txt")  # address + app password (kept private)
 HOME_CHECK_SECONDS = 30     # while your phone is home, check it less often (easier on its battery)
 HCITOOL = shutil.which("hcitool")
 AUDIO_RATE = 44100
@@ -214,19 +236,24 @@ def _make_ai_voice(text, path):
 
 # ----------------------------- lab sound -------------------------------
 
+def _samples(path):
+    """Decode with the audio mixer that's already open -> mono samples (-1..1), rate."""
+    import numpy as np
+    import pygame
+    rate = pygame.mixer.get_init()[0]
+    samples = pygame.sndarray.array(pygame.mixer.Sound(path)).astype(np.float32) / 32768
+    return (samples.mean(axis=1) if samples.ndim == 2 else samples), rate
+
+
 def _decode(path):
     """mp3 -> mono samples between -1 and 1, plus the sample rate."""
-    import numpy as np
     import pygame
     with _audio_lock:
         pygame.mixer.init(frequency=AUDIO_RATE, size=-16, channels=2)
         try:
-            rate = pygame.mixer.get_init()[0]
-            samples = pygame.sndarray.array(pygame.mixer.Sound(path))
+            return _samples(path)
         finally:
             pygame.mixer.quit()
-    samples = samples.astype(np.float32) / 32768
-    return (samples.mean(axis=1) if samples.ndim == 2 else samples), rate
 
 
 def _convolve(x, h):
@@ -249,7 +276,7 @@ def _chime(rate):
     return out / np.abs(out).max()
 
 
-def _lab_effect(voice, rate):
+def _lab_effect(voice, rate, chime=True):
     """Plain voice in, 'AI in a lab' stereo out."""
     import numpy as np
     rng = np.random.default_rng(7)
@@ -274,12 +301,11 @@ def _lab_effect(voice, rate):
     voice = voice / np.abs(voice).max()
 
     # the scene: [chime] voice [room for the echoes to ring out]
-    start = sec(1.1) if LAB_CHIME else sec(0.2)
+    start = sec(1.1) if chime else sec(0.2)
     dry = np.zeros(start + len(voice) + sec(1.8))
     dry[start:start + len(voice)] = voice
-    if LAB_CHIME:
-        chime = _chime(rate)
-        dry[:len(chime)] += 0.3 * chime
+    if chime:
+        dry[:sec(1.2)] += 0.3 * _chime(rate)
 
     # metallic ring of a hard-walled room, then one soft echo bouncing
     # left -> right and a short room reverb, for a wide, clean space
@@ -307,9 +333,9 @@ def _lab_effect(voice, rate):
     return np.clip(mix, -1, 1)
 
 
-def _render_lab(mp3, wav):
+def _render_lab(mp3, wav, chime=None):
     voice, rate = _decode(mp3)
-    pcm = (_lab_effect(voice, rate) * 32767).astype("<i2")
+    pcm = (_lab_effect(voice, rate, LAB_CHIME if chime is None else chime) * 32767).astype("<i2")
 
     def write(tmp):
         with wave.open(tmp, "wb") as w:
@@ -348,24 +374,58 @@ def precache():
             _prepare(text)
         except Exception:
             return  # probably offline - lines still get saved as they're used
-    # tidy away recordings of old greetings and old settings
-    keep = {_cache_path(t) for t in texts} | {_lab_path(t) for t in texts}
+    for text in EMAIL_LINES:
+        try:
+            if not os.path.exists(_cache_path(text)):
+                _make_ai_voice(text, _cache_path(text))
+        except Exception:
+            return
+    # tidy away recordings of old greetings and old settings, and any email brief
+    # left over from a run that was stopped mid-way
+    keep = {_cache_path(t) for t in texts + list(EMAIL_LINES)} | {_lab_path(t) for t in texts}
     for name in os.listdir(CACHE_DIR):
         path = os.path.join(CACHE_DIR, name)
         if name.endswith((".mp3", ".wav")) and path not in keep:
             os.remove(path)
+        elif os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
 
 
-def _play(path):
+FOLLOW_ON = 1.5  # the email brief starts this many seconds before the greeting's echo ends
+NO_NEW_EMAIL = "No new emails while you were away."
+EMAIL_UNREACHABLE = "I couldn't check your email just now."
+EMAIL_LINES = (NO_NEW_EMAIL, EMAIL_UNREACHABLE)  # saved ahead like the greetings: work offline
+
+
+def _play(path, after=None):
+    """Play `path` (or nothing if None), then the email brief `after` if there's one.
+    The brief is made while the greeting plays and starts as its echo fades, in the
+    same audio session, so it all flows on as one announcement.
+    Returns True if the brief was played."""
     import pygame
     with _audio_lock:
         pygame.mixer.init(frequency=AUDIO_RATE, size=-16, channels=2)
         try:
-            pygame.mixer.music.load(path)
             time.sleep(1)  # Bluetooth speakers drop the first moment of sound - wake them first
-            pygame.mixer.music.play()
-            while pygame.mixer.music.get_busy():
-                time.sleep(0.1)
+            follow = None  # the brief's sound, once made; False = nothing to say
+            if path:
+                length = pygame.mixer.Sound(path).get_length()
+                pygame.mixer.music.load(path)
+                pygame.mixer.music.play()
+                follow_at = time.time() + length - FOLLOW_ON
+                while pygame.mixer.music.get_busy() and (follow is None or time.time() < follow_at):
+                    if after is not None and follow is None and after.done():
+                        follow = after.sound() or False
+                    time.sleep(0.05)
+            if after is not None and follow is None:
+                after.wait(30)
+                follow = after.sound() or False
+            if follow:
+                log("[AI] (Gmail brief)")  # not the subjects: they'd end up in the log
+                follow.play()
+            while pygame.mixer.get_busy() or pygame.mixer.music.get_busy():
+                time.sleep(0.05)
+            return bool(follow)
         finally:
             pygame.mixer.quit()
 
@@ -381,16 +441,221 @@ def _offline_voice(text):
     engine.runAndWait()
 
 
-def speak(text):
-    log(f"[AI] {text}")
+def speak(text, after=None):
+    """Say `text` (None = no greeting), then the email brief `after`, if any."""
+    if text:
+        log(f"[AI] {text}")
+    brief_played = False
     try:
-        _play(_prepare(text))
+        brief_played = _play(_prepare(text) if text else None, after)
     except Exception as e:
         log(f"  (AI voice unavailable: {e} - using built-in voice)")
+        if text:
+            _say_offline(text)
+    if after is not None:
+        if not brief_played:
+            after.wait(30)
+            if after.text:  # there's news but no AI voice for it
+                _say_offline(after.text)
+        after.cleanup()
+
+
+def _say_offline(text):
+    try:
+        _offline_voice(text)
+    except Exception as e:
+        log(f"  (built-in voice failed too: {e})")
+
+
+# ------------------------------- gmail ---------------------------------
+
+def _gmail_login():
+    """(address, app password) from gmail_login.txt, or None if Gmail isn't connected."""
+    try:
+        with open(GMAIL_FILE, encoding="utf-8") as f:
+            pairs = dict(line.split(":", 1) for line in f if ":" in line)
+    except OSError:
+        return None
+    address = pairs.get("address", "").strip()
+    password = pairs.get("app password", "").replace(" ", "").strip()
+    return (address, password) if address and password else None
+
+
+def _speakable(text, limit):
+    """Text the voice can read: no emojis or odd symbols, not too long."""
+    import unicodedata
+    text = "".join(ch for ch in text if ord(ch) <= 0xFFFF and unicodedata.category(ch) != "So")
+    text = " ".join(text.split())
+    if len(text) > limit:
+        text = text[:limit].rsplit(" ", 1)[0] + "..."
+    return text
+
+
+def _gmail_check(address, password, since=None):
+    """Unread Primary emails (after `since`, a timestamp): (count, [(sender, subject), ...newest])."""
+    import email
+    import imaplib
+    import socket
+    from email.header import decode_header, make_header
+    from email.utils import parseaddr
+
+    class IMAP(imaplib.IMAP4_SSL):
+        def _create_socket(self, *args):  # with a timeout, so a bad network can't hang us
+            sock = socket.create_connection((self.host, self.port), 20)
+            return self.ssl_context.wrap_socket(sock, server_hostname=self.host)
+
+    def header(msg, name):
         try:
-            _offline_voice(text)
-        except Exception as e2:
-            log(f"  (built-in voice failed too: {e2})")
+            return str(make_header(decode_header(msg.get(name, ""))))
+        except Exception:
+            return msg.get(name, "")
+
+    query = "category:primary is:unread" + (f" after:{int(since)}" if since else "")
+    m = IMAP("imap.gmail.com", 993)
+    try:
+        m.login(address, password)
+        m.select("INBOX", readonly=True)  # read-only: emails stay unread
+        ids = m.search(None, "X-GM-RAW", f'"{query}"')[1][0].split()
+        newest = []
+        for num in reversed(ids[-GMAIL_READ_OUT:] if GMAIL_READ_OUT > 0 else []):
+            raw = m.fetch(num, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")[1][0][1]
+            msg = email.message_from_bytes(raw)
+            name, addr = parseaddr(header(msg, "From"))
+            sender = name.strip('" ') or addr.split("@")[0].replace(".", " ").replace("_", " ")
+            # drop "Re:", "Fwd:" and "[tag]" prefixes - they sound clumsy read aloud
+            subject = re.sub(r"^(\s*(re|fwd?|fw)\s*:|\s*\[[^\]]*\])+\s*", "", header(msg, "Subject"),
+                             flags=re.I)
+            newest.append((_speakable(sender, 40), _speakable(subject, 90)))
+        return len(ids), newest
+    finally:
+        try:
+            m.logout()
+        except Exception:
+            pass
+
+
+def email_brief(since):
+    """What to say about new Gmail (None if Gmail isn't connected)."""
+    login = _gmail_login()
+    if not GMAIL_BRIEF or not login:
+        return None
+    try:
+        count, newest = _gmail_check(*login, since)
+    except Exception as e:
+        log(f"Couldn't check Gmail: {e}")
+        return EMAIL_UNREACHABLE
+    log(f"Gmail: {count} new email{'s' if count != 1 else ''}")
+    if count == 0:
+        return NO_NEW_EMAIL
+    parts = ["You have one new email." if count == 1 else f"You have {count} new emails."]
+    for sender, subject in newest:
+        subject = subject.rstrip()
+        if subject and subject[-1] not in ".?!":
+            subject += "."
+        parts.append(f"From {sender}: {subject}" if subject else f"From {sender}.")
+    if count > len(newest) > 0:
+        parts.append(f"And {count - len(newest)} more.")
+    return " ".join(parts)
+
+
+class _EmailJob:
+    """Checks Gmail and downloads the brief's AI voice in the background."""
+
+    def __init__(self, since):
+        self.text = self.mp3 = self.folder = None
+        self._thread = threading.Thread(target=self._work, args=(since,), daemon=True)
+        self._thread.start()
+
+    def _work(self, since):
+        self.text = email_brief(since)
+        if self.text in EMAIL_LINES:  # saved voice, so it works offline too
+            try:
+                if not os.path.exists(_cache_path(self.text)):
+                    _make_ai_voice(self.text, _cache_path(self.text))
+                self.mp3 = _cache_path(self.text)
+            except Exception as e:
+                log(f"  (AI voice unavailable for the email brief: {e})")
+        elif self.text:
+            try:
+                os.makedirs(CACHE_DIR, exist_ok=True)
+                self.folder = tempfile.mkdtemp(dir=CACHE_DIR)
+                mp3 = os.path.join(self.folder, "brief.mp3")
+                _make_ai_voice(self.text, mp3)
+                self.mp3 = mp3
+            except Exception as e:
+                log(f"  (AI voice unavailable for the email brief: {e})")
+
+    def done(self):
+        return not self._thread.is_alive()
+
+    def wait(self, seconds):
+        self._thread.join(seconds)
+
+    def sound(self):
+        """The brief as a ready-to-play sound with the lab echo (no chime).
+        Call while the audio mixer is open. None if there's nothing to play."""
+        if not self.mp3:
+            return None
+        import numpy as np
+        import pygame
+        try:
+            voice, rate = _samples(self.mp3)
+            mix = _lab_effect(voice, rate, chime=False) if _lab_on() else np.stack([voice, voice], 1)
+            pcm = np.ascontiguousarray((np.clip(mix, -1, 1) * 32767).astype(np.int16))
+            return pygame.sndarray.make_sound(pcm)
+        except Exception as e:
+            log(f"  (couldn't prepare the email brief: {e})")
+            return None
+
+    def cleanup(self):
+        if self.folder:
+            shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def email_job(since):
+    """Start checking Gmail for emails since `since`; None if Gmail isn't connected."""
+    return _EmailJob(since) if GMAIL_BRIEF and _gmail_login() else None
+
+
+def gmail_setup():
+    import getpass
+    print("Connect Gmail - the greeter will tell you about new emails when you get home.")
+    print("You need an app password: https://myaccount.google.com/apppasswords")
+    print("(2-Step Verification must be on: https://myaccount.google.com/security)\n")
+    try:
+        address = input("Your Gmail address: ").strip()
+        password = getpass.getpass("App password (16 letters, hidden as you type): ").replace(" ", "")
+    except (EOFError, KeyboardInterrupt):
+        address = password = ""
+    if not address or not password:
+        print("Nothing changed.")
+        return
+    print("Checking...")
+    try:
+        count, _ = _gmail_check(address, password)
+    except Exception as e:
+        if "Application-specific password required" in str(e):
+            print("Google refused it because that's your normal Gmail password.")
+            print("Programs need an app password instead - a separate 16-letter code:")
+            print("  1. Open https://myaccount.google.com/apppasswords")
+            print('  2. Type a name, e.g. "Welcome Home", and click Create.')
+            print("  3. Copy the 16-letter code Google shows, run --gmail again and paste it.")
+        elif "Invalid credentials" in str(e):
+            print("Google says the address or app password is wrong. Copy the 16-letter code")
+            print("again (spaces don't matter), or create a new one at")
+            print("https://myaccount.google.com/apppasswords")
+        else:
+            print(f"Couldn't sign in: {e}")
+            print("Check the address and app password. Your normal Gmail password won't work here.")
+        return
+    fd = os.open(GMAIL_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(f"address: {address}\napp password: {password}\n")
+    os.chmod(GMAIL_FILE, 0o600)
+    print(f"Connected. You have {count} unread email{'s' if count != 1 else ''} in Primary right now.")
+    if SYSTEM == "Linux" and _run(["systemctl", "--user", "is-enabled", SERVICE]).strip() == "enabled":
+        _run(["systemctl", "--user", "restart", SERVICE])
+        print("Restarted the background greeter so it uses Gmail.")
 
 
 # ----------------------- bluetooth detection ---------------------------
@@ -564,10 +829,11 @@ def watch():
                 log(f"{phone['name']} is back.")
                 if phone.get("speaker"):
                     use_speaker(phone)
-                speak(build_greeting())
+                # greeting, then any new emails since you were last seen
+                speak(build_greeting(), after=email_job(since=last_seen))
             home, last_seen = True, time.time()
         elif home is None:
-            home = False
+            home, last_seen = False, time.time()  # away when I started: emails from now on
             log(f"{phone['name']} is off or out of range - I'll greet you when you get home.")
         elif home and time.time() - last_seen >= AWAY_MINUTES * 60:
             home = False
@@ -624,6 +890,29 @@ def setup():
         print("Restarted the background greeter so it uses it.")
 
 
+def test(which):
+    """Play greetings now: the current one, one time of day's, all of them, or the email brief."""
+    day_ago = time.time() - 24 * 3600
+    if not which:
+        speak(build_greeting(), after=email_job(since=day_ago))
+        return
+    if which == "email":
+        job = email_job(since=day_ago)
+        if job is None:
+            print(f"Gmail isn't connected yet. Run: python3 {os.path.basename(__file__)} --gmail")
+            return
+        speak(None, after=job)
+        return
+    slots = list(GREETINGS) if which == "all" else [which]
+    if slots[0] not in GREETINGS:
+        print(f"Unknown time of day '{which}'. Use one of: {', '.join(GREETINGS)}, all, email")
+        return
+    for slot in slots:
+        for line in GREETINGS[slot]:
+            print(f"\n--- {slot} ---")
+            speak(line.format(name=YOUR_NAME))
+
+
 def _use_venv():
     # Re-run with the voice libraries in .venv (if present), so plain python3 works.
     venv_py = os.path.join(VENV_DIR, "bin", "python")
@@ -640,8 +929,13 @@ def main():
         show_list()
     elif arg == "--setup":
         setup()
+    elif arg == "--gmail":
+        gmail_setup()
     elif arg == "--test":
-        speak(build_greeting())
+        try:
+            test(sys.argv[2].lower() if len(sys.argv) > 2 else "")
+        except KeyboardInterrupt:
+            print("\nStopped.")
     elif arg == "":
         try:
             watch()

@@ -10,10 +10,21 @@ It watches one Bluetooth device: your phone, or a speaker you switch on when you
 pip install edge-tts pygame numpy
 python3 welcome_home.py --setup    # pick your phone or speaker from your paired devices
 python3 welcome_home.py --test     # hear a greeting now
+python3 welcome_home.py --test all # hear every greeting (or: --test morning, afternoon, evening, night)
 python3 welcome_home.py            # start watching (Ctrl+C to stop)
 ```
 
 On Linux it uses BlueZ (`bluetoothctl`, `hcitool`) to find the device, and PulseAudio (`pactl`) to send the sound to a speaker. On Windows and macOS it also needs `pyttsx3`, and it only notices the device when it connects.
+
+## Gmail brief (optional)
+
+If unread emails reached your Primary inbox while you were away, the voice carries straight on after the greeting: how many there are, and who the 5 newest are from and what they're about. If nothing new arrived, it says "No new emails while you were away."
+
+1. Turn on [2-Step Verification](https://myaccount.google.com/security).
+2. Create an [app password](https://myaccount.google.com/apppasswords).
+3. Run `python3 welcome_home.py --gmail` and paste the app password when asked. Then run `python3 welcome_home.py --test email` to hear the brief.
+
+The login is saved in `gmail_login.txt`, which only your user can read and which `.gitignore` keeps out of git. The program only reads senders and subjects: it never changes, deletes or sends anything, and your emails stay unread.
 
 ## Settings
 
